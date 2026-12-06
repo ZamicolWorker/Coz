@@ -451,3 +451,64 @@ var jsonGolden = map[string]string{
 	"Ed25519 SignPayRaw user struct": "{\"pay\":{\"alg\":\"Ed25519\",\"now\":1,\"S\":\"a\",\"Z\":0,\"NS\":null,\"NM\":null,\"B\":null},\"sig\":\"khi6Z9grKHd-DRjmVKK8lnl50AibuPICiOCYTdkE5cIfIaNdBpy3YBBgUk6wcDrmXHcA_I9dq0DVdabNIAN6Cg\"}",
 	"Ed25519 SignPayJSON":            "{\"pay\":{\"alg\":\"Ed25519\",\"msg\":\"<&>\\u2028\\u0041\",\"z\":{\"b\":1,\"a\":[]},\"n\":1.0},\"sig\":\"Ly-WLExh5PNRHi6MWyMZMeqs4aR8E_q7O_S29n4tEFcVy8zI1K4-IQ0d7QwMF3Q0TKQcmJuZj3ELik1u9s56AA\"}",
 }
+
+// TestIssue44 are regression tests for Cyphrme/Coz#44: Canon and digests do
+// not change values, duplicate members error, and invalid UTF-8 errors.
+func TestIssue44(t *testing.T) {
+	// (a) cad is the hash of the compact pay.  Values are not re-marshaled.
+	for _, pay := range []string{
+		`{"alg":"ES256","n":1e2}`,
+		`{"alg":"ES256","n":12345678901234567890}`,
+		`{"alg":"ES256","n":1.0,"s":"<&>\u0041"}`,
+		`{ "alg" : "ES256" , "z" : { "b" : 1e2 , "a" : [ 1.50 ] } }`,
+	} {
+		cz := &Coz{Pay: []byte(pay), Sig: MustDecode(GoldenSig)}
+		if err := cz.Meta(); err != nil {
+			t.Fatalf("%s: %v", pay, err)
+		}
+		var compacted bytes.Buffer
+		if err := json.Compact(&compacted, []byte(pay)); err != nil {
+			t.Fatal(err)
+		}
+		want, err := Hash(SHA256, compacted.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(cz.Cad, want) {
+			t.Errorf("%s: cad is not the hash of the compact pay", pay)
+		}
+
+		// Sign and verify round trip.
+		signed, err := GoldenKey.SignPayJSON([]byte(pay))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(signed.Pay, compacted.Bytes()) {
+			t.Errorf("SignPayJSON changed pay: got %s, want %s", signed.Pay, compacted.Bytes())
+		}
+		if ok, err := GoldenKey.VerifyCoz(signed); !ok || err != nil {
+			t.Errorf("%s: VerifyCoz: %v, %v", pay, ok, err)
+		}
+	}
+
+	// (b) A duplicate member in pay is an error and never produces a cad.
+	cz := &Coz{Pay: []byte(`{"alg":"ES256","msg":"a","msg":"b"}`), Sig: MustDecode(GoldenSig)}
+	if err := cz.Meta(); err == nil || cz.Cad != nil {
+		t.Errorf("Meta duplicate: want error and nil cad, got %v, %s", err, cz.Cad)
+	}
+	if ok, err := GoldenKey.VerifyCoz(cz); ok || err == nil {
+		t.Errorf("VerifyCoz duplicate: want error, got %v, %v", ok, err)
+	}
+
+	// (c) A raw 0xFF byte in a string is an error.
+	cz = &Coz{Pay: []byte("{\"alg\":\"ES256\",\"msg\":\"a\xffb\"}"), Sig: MustDecode(GoldenSig)}
+	if err := cz.Meta(); err == nil {
+		t.Error("Meta: invalid UTF-8 should error")
+	}
+	if ok, err := GoldenKey.VerifyCoz(cz); ok || err == nil {
+		t.Errorf("VerifyCoz invalid UTF-8: want error, got %v, %v", ok, err)
+	}
+	if _, err := GoldenKey.SignPayJSON(cz.Pay); err == nil {
+		t.Error("SignPayJSON: invalid UTF-8 should error")
+	}
+}
