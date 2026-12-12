@@ -1,6 +1,7 @@
 package coz
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -662,6 +663,74 @@ func TestThumbprintOffCurve(t *testing.T) {
 	for _, alg := range []SigAlg{Ed25519, Ed25519ph} {
 		if _, err := Thumbprint(&Key{Alg: SEAlg(alg), Pub: make(B64, SEAlg(alg).PubSize())}); err != nil {
 			t.Errorf("%s: Thumbprint should accept a low-order pub: %v", alg, err)
+		}
+	}
+}
+
+// TestThumbprintMatchesCanonical tests that Thumbprint equals the digest of the
+// key's marshaled form under KeyCanon, for every signing alg.
+func TestThumbprintMatchesCanonical(t *testing.T) {
+	for _, alg := range SigAlgs[1:] { // Skip UnknownSigAlg.
+		t.Run(string(alg), func(t *testing.T) {
+			for range 3 {
+				k, err := NewKey(SEAlg(alg))
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := Marshal(k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := CanonicalHash(b, KeyCanon, k.Alg.Hash())
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := Thumbprint(k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatalf("Thumbprint %s, want %s", got, want)
+				}
+				// Public only, as the key is when received.
+				pub := &Key{Alg: k.Alg, Pub: k.Pub}
+				if got, err = Thumbprint(pub); err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("pub only Thumbprint %s, %v, want %s", got, err, want)
+				}
+			}
+		})
+	}
+
+	got, err := Thumbprint(&GoldenKey)
+	if err != nil || !bytes.Equal(got, GoldenKey.Tmb) {
+		t.Fatalf("GoldenKey Thumbprint %s, %v, want %s", got, err, GoldenKey.Tmb)
+	}
+}
+
+// TestThumbprintErrors tests that Thumbprint errors, with a nil tmb, on keys
+// whose alg or pub is unusable.
+func TestThumbprintErrors(t *testing.T) {
+	validPub := GoldenKey.Pub
+	for name, k := range map[string]*Key{
+		"no alg":            {Pub: validPub},
+		"unknown alg":       {Alg: "ES999", Pub: validPub},
+		"hash alg":          {Alg: "SHA-256", Pub: validPub},
+		"no pub":            {Alg: SEAlg(ES256)},
+		"short pub":         {Alg: SEAlg(ES256), Pub: validPub[:63]},
+		"long pub":          {Alg: SEAlg(ES256), Pub: append(B64{0}, validPub...)},
+		"wrong alg for pub": {Alg: SEAlg(Ed25519), Pub: validPub},
+		"invalid UTF-8 alg": {Alg: "\xffES256"},
+	} {
+		tmb, err := Thumbprint(k)
+		if err == nil {
+			t.Errorf("%s: Thumbprint should error", name)
+		}
+		if tmb != nil {
+			t.Errorf("%s: Thumbprint should return nil tmb on error", name)
+		}
+		k.Tmb = MustDecode("e02u")
+		if err := k.Thumbprint(); err == nil || len(k.Tmb) != 0 {
+			t.Errorf("%s: Key.Thumbprint should error and clear tmb; got %v, %v", name, err, k.Tmb)
 		}
 	}
 }

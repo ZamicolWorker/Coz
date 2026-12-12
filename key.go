@@ -8,6 +8,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -125,11 +126,21 @@ func Thumbprint(c *Key) (tmb B64, err error) {
 	if err := c.checkPubEd448(); err != nil {
 		return nil, fmt.Errorf("Thumbprint: %w", err)
 	}
-	b, err := Marshal(c)
+	return thumbprint(c)
+}
+
+// thumbprint hashes canon [alg, pub], built directly instead of marshaling the
+// whole key and reordering it. The caller must have checked pub.
+func thumbprint(c *Key) (tmb B64, err error) {
+	// The order is KeyCanon.
+	b, err := jsontext.AppendQuote([]byte(`{"alg":`), string(c.Alg))
 	if err != nil {
 		return nil, err
 	}
-	return CanonicalHash(b, KeyCanon, c.Alg.Hash())
+	b = append(b, `,"pub":"`...)
+	b = base64.RawURLEncoding.AppendEncode(b, c.Pub)
+	b = append(b, `"}`...)
+	return Hash(c.Alg.Hash(), b)
 }
 
 // UnmarshalJSON always populates `tmb` even if it isn't given.
@@ -503,7 +514,7 @@ func (c *Key) Correct() (err error) {
 			return fmt.Errorf("Correct: %w", err)
 		}
 		givenTmb := c.Tmb
-		err := c.Thumbprint()
+		c.Tmb, err = thumbprint(c) // Thumbprint's checks of pub were just done.
 		if err != nil {
 			return err
 		}
