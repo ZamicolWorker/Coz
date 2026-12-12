@@ -231,6 +231,8 @@ Hashing this canonical form results in the following digest, which is `tmb`:
 `czd` is the canonical digest of `coz` with the canon `["cad","sig"]`, which
 results in the JSON `{"cad":"...","sig":"..."}`. `czd`'s hash must align with
 `alg` in `pay`.
+A hash alg may also be given in place of `alg` to compute `cad` and `czd`
+directly.
 
 The canonical digest of
 
