@@ -629,7 +629,7 @@ func jsonErr(err error) error {
 	if errors.As(err, &me) && me.Err != nil && me.GoType != nil &&
 		(reflect.PointerTo(me.GoType).Implements(reflect.TypeFor[json.Unmarshaler]()) ||
 			CodeOf(me.Err) != "") {
-		return jsonErr(me.Err)
+		return ptrErr(me, jsonErr(me.Err))
 	}
 	if errors.As(err, &me) {
 		switch me.GoType {
@@ -644,10 +644,27 @@ func jsonErr(err error) error {
 			if me.GoType != nil && me.GoType.Kind() == reflect.Struct {
 				return withCode(ErrNotObject, err)
 			}
-			return withCode(ErrType, err)
+			return ptrErr(me, withCode(ErrType, err))
 		}
 	}
 	return err
+}
+
+// ptrErr prefixes err with the JSON pointer of the value that failed, such as
+// "/key/tag", so the message says where the error is. An error from a nested
+// unmarshal already starts with its own pointer, so the pointers are joined.
+func ptrErr(me *json.SemanticError, err error) error {
+	p, msg := me.JSONPointer, err.Error()
+	if p == "" || err == nil {
+		return err
+	}
+	msg = strings.TrimSuffix(msg, ` within "` + string(p) + "\"")
+	if strings.HasPrefix(msg, "/") {
+		msg = string(p) + msg
+	} else {
+		msg = string(p) + ": " + msg
+	}
+	return withCode(CodeOf(err), errors.New(msg))
 }
 
 // stringOnly makes a string member error on null or a non-string, which json/v2

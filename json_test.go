@@ -358,6 +358,33 @@ func TestUnmarshalErrorTypes(t *testing.T) {
 	}
 }
 
+// TestPointerError checks that unmarshal errors are prefixed with the JSON
+// pointer of the incorrectly typed value, and keep their code.
+func TestPointerError(t *testing.T) {
+	for _, c := range []struct {
+		name, kind, in, want string
+		code                 Code
+	}{
+		{`key tag`, `coz`, `{"pay":{},"key":{"tag":5}}`, `/key/tag: must be a string`, ErrType},
+		{`pay alg`, `pay`, `{"alg":5}`, `/alg: json: cannot unmarshal JSON number`, ErrType},
+		{`can element`, `coz`, `{"pay":{},"can":["a",5]}`, `/1: must be a string`, ErrType},
+		{`key now`, `key`, `{"now":"x"}`, `/now: coz.Timestamp`, ErrTimestamp},
+	} {
+		var err error
+		switch c.kind {
+		case "coz":
+			err = new(Coz).UnmarshalJSON([]byte(c.in))
+		case "key":
+			err = new(Key).UnmarshalJSON([]byte(c.in))
+		case "pay":
+			err = new(Pay).UnmarshalJSON([]byte(c.in))
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), c.want) || !errors.Is(err, c.code) {
+			t.Errorf("%s: want error starting with %q and code %s, got: %v", c.name, c.want, c.code, err)
+		}
+	}
+}
+
 // TestMissingPay checks that a Coz without pay, such as a wrapped coz
 // unmarshaled as a Coz, errors with a clear message.
 func TestMissingPay(t *testing.T) {
