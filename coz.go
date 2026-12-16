@@ -629,7 +629,11 @@ func jsonErr(err error) error {
 	if errors.As(err, &me) && me.Err != nil && me.GoType != nil &&
 		(reflect.PointerTo(me.GoType).Implements(reflect.TypeFor[json.Unmarshaler]()) ||
 			CodeOf(me.Err) != "") {
-		return jsonErr(me.Err)
+		inner := jsonErr(me.Err)
+		if CodeOf(me.Err) != "" {
+			return fieldErr(me, inner)
+		}
+		return inner
 	}
 	if errors.As(err, &me) {
 		switch me.GoType {
@@ -644,10 +648,46 @@ func jsonErr(err error) error {
 			if me.GoType != nil && me.GoType.Kind() == reflect.Struct {
 				return withCode(ErrNotObject, err)
 			}
-			return withCode(ErrType, err)
+			return withCode(ErrType, fieldErr(me, err))
 		}
 	}
 	return err
+}
+
+// fieldErr names the standard field of a type error when err does not, such as
+// B64 and Timestamp errors or the decoder's own error, so the message says
+// which field is wrong. Other errors are returned unchanged.
+func fieldErr(me *json.SemanticError, err error) error {
+	name := fieldName(me.JSONPointer)
+	msg := err.Error()
+	if name == "" || fieldNamed(msg) {
+		return err
+	}
+	return fmt.Errorf("%s: %w", name, err)
+}
+
+// fieldNamed reports whether msg already names a standard field, either as
+// "tag: ..." or as "pay.msg ..." or "key.pub ...".
+func fieldNamed(msg string) bool {
+	for _, name := range []string{"alg", "now", "tmb", "typ", "rvk", "tag", "pub", "prv", "cad", "sig", "czd", "can", "msg", "dig"} {
+		if strings.HasPrefix(msg, name+": ") || strings.Contains(msg, "."+name+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// fieldName returns the last standard field a JSON pointer names, such as "pub"
+// for "/pub" or "key" for "/key", or "" if there is none.
+func fieldName(p jsontext.Pointer) string {
+	name := ""
+	for tok := range p.Tokens() {
+		switch tok {
+		case "alg", "now", "tmb", "typ", "rvk", "tag", "pub", "prv", "cad", "sig", "czd", "can", "key", "pay":
+			name = tok
+		}
+	}
+	return name
 }
 
 // stringOnly makes a string member error on null or a non-string, which json/v2
@@ -685,13 +725,18 @@ func unmarshalCan(d *jsontext.Decoder, can *[]string) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(v, can, stringOnly) // stringOnly rejects null elements.
+	err = json.Unmarshal(v, can, stringOnly) // stringOnly rejects null elements.
+	if err != nil && !fieldNamed(err.Error()) {
+		// Elements have no names, so name can itself.
+		err = fmt.Errorf("can: %w", jsonErr(err))
+	}
+	return err
 }
 
 // stringFunc unmarshals a string, erroring on null or a non-string.
 var stringFunc = json.UnmarshalFromFunc(func(d *jsontext.Decoder, s *string) error {
 	if d.PeekKind() != '"' {
-		return errorf(ErrType, "must be a string")
+		return typeErr(d, "must be a string")
 	}
 	t, err := d.ReadToken()
 	*s = t.String()
@@ -702,7 +747,7 @@ var stringFunc = json.UnmarshalFromFunc(func(d *jsontext.Decoder, s *string) err
 // `alg`, since an alg that is present must name an algorithm.
 var keyOptions = json.WithUnmarshalers(json.JoinUnmarshalers(stringFunc, json.UnmarshalFromFunc(func(d *jsontext.Decoder, a *SEAlg) error {
 	if d.PeekKind() != '"' {
-		return errorf(ErrType, "must be a string")
+		return typeErr(d, "must be a string")
 	}
 	t, err := d.ReadToken()
 	if err == nil && t.String() == "" {
@@ -711,6 +756,16 @@ var keyOptions = json.WithUnmarshalers(json.JoinUnmarshalers(stringFunc, json.Un
 	*a = SEAlg(t.String())
 	return err
 })))
+
+// typeErr returns a TYPE error msg naming the standard field d is decoding,
+// such as "tag: must be a string".
+func typeErr(d *jsontext.Decoder, msg string) error {
+	name := fieldName(d.StackPointer())
+	if name == "" {
+		return errorf(ErrType, "%s", msg)
+	}
+	return errorf(ErrType, "%s: %s", name, msg)
+}
 
 // emptyB64 returns the index of the first b that is present but empty, or -1.
 // B64 decodes "" to empty but not nil, while a missing field is nil.

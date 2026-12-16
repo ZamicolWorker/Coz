@@ -358,6 +358,38 @@ func TestUnmarshalErrorTypes(t *testing.T) {
 	}
 }
 
+// TestTypeErrorField checks that type errors name the standard field that is
+// incorrectly typed, and keep their code.
+func TestTypeErrorField(t *testing.T) {
+	for _, c := range []struct {
+		name, kind, in, want string
+		code                 Code
+	}{
+		{`coz key tag`, `coz`, `{"pay":{},"key":{"tag":5}}`, `tag: must be a string`, ErrType},
+		{`key tag`, `key`, `{"tag":5}`, `tag: must be a string`, ErrType},
+		{`key alg`, `key`, `{"alg":[]}`, `alg: must be a string`, ErrType},
+		{`key pub`, `key`, `{"pub":5}`, `pub: B64: JSON value must be a string`, ErrType},
+		{`key now`, `key`, `{"now":"x"}`, `now: coz.Timestamp`, ErrTimestamp},
+		{`pay tmb`, `pay`, `{"tmb":5}`, `tmb: B64: JSON value must be a string`, ErrType},
+		{`pay typ`, `pay`, `{"typ":5}`, `typ: json: cannot unmarshal`, ErrType},
+		{`sig`, `coz`, `{"pay":{},"sig":5}`, `sig: B64: JSON value must be a string`, ErrType},
+		{`can element`, `coz`, `{"pay":{},"can":["a",5]}`, `can: must be a string`, ErrType},
+	} {
+		var err error
+		switch c.kind {
+		case "coz":
+			err = new(Coz).UnmarshalJSON([]byte(c.in))
+		case "key":
+			err = new(Key).UnmarshalJSON([]byte(c.in))
+		case "pay":
+			err = new(Pay).UnmarshalJSON([]byte(c.in))
+		}
+		if err == nil || !strings.Contains(err.Error(), c.want) || !errors.Is(err, c.code) {
+			t.Errorf("%s: want error containing %q with code %s, got: %v", c.name, c.want, c.code, err)
+		}
+	}
+}
+
 // TestMissingPay checks that a Coz without pay, such as a wrapped coz
 // unmarshaled as a Coz, errors with a clear message.
 func TestMissingPay(t *testing.T) {
