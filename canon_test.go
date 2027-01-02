@@ -159,32 +159,49 @@ func ExampleCanonical_slice() {
 }
 
 // TestCanonicalStruct checks that Canonical keeps struct field order for both a
-// struct value and a struct pointer, and errors on an invalid canon.
+// struct value and a struct pointer without changing the caller's struct, and
+// errors on invalid input or canon.
 func TestCanonicalStruct(t *testing.T) {
 	type canonBA struct {
 		B string `json:"b"`
 		A string `json:"a"`
 	}
-	in := []byte(`{"a":"a","b":"b"}`)
+	in := `{"a":"a","b":"b"}`
 	for _, tt := range []struct {
 		name  string
+		in    string
 		canon any
 		want  string
+		code  Code
 	}{
-		{"value", canonBA{}, `{"b":"b","a":"a"}`},
-		{"pointer", &canonBA{}, `{"b":"b","a":"a"}`},
-		{"int", 123, ""},
-		{"nil pointer", (*canonBA)(nil), ""},
+		{"value", in, canonBA{}, `{"b":"b","a":"a"}`, ""},
+		{"pointer", in, &canonBA{}, `{"b":"b","a":"a"}`, ""},
+		{"int", in, 123, "", ErrType},
+		{"nil pointer", in, (*canonBA)(nil), "", ErrType},
+		{"nil list", in, []string(nil), "", ErrType},
+		{"empty list", "{}", []string{}, "{}", ""},
+		{"null nil", "null", nil, "", ErrNotObject},
+		{"null list", "null", []string{"a"}, "", ErrNotObject},
+		{"array nil", "[1,2,3]", nil, "", ErrNotObject},
+		{"array list", "[1,2,3]", []string{"a"}, "", ErrNotObject},
+		{"non-struct pointer", in, new(int), "", ErrType},
+		{"map pointer", in, &map[string]any{}, "", ErrType},
+		{"prefilled pointer", `{"a":"a"}`, &canonBA{B: "old"}, `{"b":"","a":"a"}`, ""},
 	} {
-		got, err := Canonical(in, tt.canon)
+		got, err := Canonical([]byte(tt.in), tt.canon)
 		if tt.want == "" {
-			if err == nil {
-				t.Errorf("%s: expected error, got %s", tt.name, got)
+			if err == nil || CodeOf(err) != tt.code {
+				t.Errorf("%s: got %s, %v (%q); want code %q", tt.name, got, err, CodeOf(err), tt.code)
 			}
 			continue
 		}
 		if err != nil || string(got) != tt.want {
 			t.Errorf("%s: got %s, %v; want %s", tt.name, got, err, tt.want)
+		}
+		if tt.name == "prefilled pointer" {
+			if p := tt.canon.(*canonBA); p.B != "old" || p.A != "" {
+				t.Errorf("%s: caller's struct changed: %+v", tt.name, p)
+			}
 		}
 	}
 }

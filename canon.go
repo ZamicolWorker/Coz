@@ -25,21 +25,33 @@ func Canon(raw jsontext.Value) (can []string, err error) {
 	return can, nil
 }
 
-// Canonical returns the canonical form of input.
+// Canonical returns the canonical form of input, which must be a JSON object.
 //
-// canon may be a []string, a struct, a non-nil pointer, or nil. If canon is a
-// []string or struct, it must be properly ordered. If canon is nil, input JSON
-// is only compactified. Canonical errors if canon is any other type.
+// Untyped nil canon only compactifies input. A non-nil []string selects exactly
+// those fields; an empty []string returns {}. A []string or struct must be
+// properly ordered. A struct or a non-nil pointer to a struct is used only for
+// its type. Any other canon, including a nil []string, returns [ErrType].
 //
 // In the Go version of Coz, the canonical form of a struct is (currently)
 // achieved by unmarshalling and remarshalling.
 func Canonical(input []byte, canon any) (b []byte, err error) {
+	if jsontext.Value(input).Kind() != '{' {
+		// Report invalid JSON before the more specific ErrNotObject.
+		if _, err := compact(input, true); err != nil {
+			return nil, err
+		}
+		return nil, errorf(ErrNotObject, "Canonical: JSON value is not an object")
+	}
 	if canon == nil {
 		return compact(input, true)
 	}
 
 	s, ok := canon.([]string)
 	if ok {
+		if s == nil {
+			// Only untyped nil compactifies everything.
+			return nil, errorf(ErrType, "Canonical: nil []string")
+		}
 		// Unmarshal into a map to get all values, then marshal in canon order.
 		// Values are kept as given, other than whitespace.
 		m := make(map[string]jsontext.Value)
@@ -71,10 +83,13 @@ func Canonical(input []byte, canon any) (b []byte, err error) {
 	case v.Kind() == reflect.Struct:
 		// Unmarshal needs a pointer, so unmarshal into a pointer to a copy.
 		canon = reflect.New(v.Type()).Interface()
-	case v.Kind() == reflect.Ptr && !v.IsNil():
+	case v.Kind() == reflect.Ptr && !v.IsNil() && v.Elem().Kind() == reflect.Struct:
+		// Use a new value so the caller's struct is neither changed nor
+		// included in the output.
+		canon = reflect.New(v.Elem().Type()).Interface()
 	default:
 		return nil, errorf(ErrType,
-			"Canonical: canon must be a []string, struct, or non-nil pointer; given %T",
+			"Canonical: canon must be a []string, struct, or non-nil pointer to a struct; given %T",
 			canon)
 	}
 	err = json.Unmarshal(input, canon)
