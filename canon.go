@@ -1,6 +1,7 @@
 package coz
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"reflect"
@@ -48,7 +49,28 @@ func Canonical(input []byte, canon any) (b []byte, err error) {
 			return nil, jsonErr(err)
 		}
 
-		o := orderedObject{m: m}
+		// Record each member's field name as written, so the output keeps
+		// escapes such as `\u0061` and `\/` instead of the decoded name.
+		raw := make(map[string]jsontext.Value, len(m))
+		d := jsontext.NewDecoder(bytes.NewReader(input))
+		if _, err = d.ReadToken(); err != nil { // '{'
+			return nil, jsonErr(err)
+		}
+		for d.PeekKind() == '"' {
+			start := d.InputOffset()
+			t, err := d.ReadToken()
+			if err != nil {
+				return nil, jsonErr(err)
+			}
+			// InputOffset before a name includes the preceding '{' or ','.
+			name := bytes.TrimLeft(input[start:d.InputOffset()], " \t\r\n,")
+			raw[t.String()] = bytes.Clone(name)
+			if err = d.SkipValue(); err != nil {
+				return nil, jsonErr(err)
+			}
+		}
+
+		o := orderedObject{m: m, raw: raw}
 		// Performance: a set of seen field names skips repeats in canon in
 		// constant time, so Canonical stays linear in the number of names.
 		// Scanning o.keys for each name would be quadratic.
@@ -90,6 +112,7 @@ func Canonical(input []byte, canon any) (b []byte, err error) {
 type orderedObject struct {
 	keys []string
 	m    map[string]jsontext.Value
+	raw  map[string]jsontext.Value // Field names as written in the input.
 }
 
 // MarshalJSONTo implements [json.MarshalerTo].
@@ -98,7 +121,7 @@ func (o orderedObject) MarshalJSONTo(enc *jsontext.Encoder) error {
 		return err
 	}
 	for _, k := range o.keys {
-		if err := enc.WriteToken(jsontext.String(k)); err != nil {
+		if err := enc.WriteValue(o.raw[k]); err != nil {
 			return err
 		}
 		if err := json.MarshalEncode(enc, o.m[k]); err != nil {
