@@ -215,6 +215,18 @@ func TestCanonNotObject(t *testing.T) {
 	}
 }
 
+// stdRvk is a custom [Pay.Struct] that uses the standard `pay` field `rvk`.
+type stdRvk struct {
+	Rvk int64 `json:"rvk"`
+}
+
+// escapedRvk is a marshaler whose member name spells `rvk` with an escape.
+type escapedRvk struct{}
+
+func (escapedRvk) MarshalJSON() ([]byte, error) {
+	return []byte(`{"\u0072vk":1623132000}`), nil
+}
+
 // TestPayMarshalStruct tests Pay with an empty Pay or an empty Struct.
 func TestPayMarshalStruct(t *testing.T) {
 	for in, want := range map[string]string{
@@ -252,6 +264,10 @@ func TestPayMarshalStruct(t *testing.T) {
 		{"slice Struct", Pay{Alg: SEAlg(ES256), Struct: []int{1}}, ErrNotObject},
 		{"dup in map[string]any", Pay{Alg: SEAlg(ES256), Struct: map[string]any{"alg": "ES384"}}, ErrDuplicate},
 		{"dup in raw map", Pay{Alg: SEAlg(ES256), Struct: map[string]jsontext.Value{"alg": jsontext.Value(`"ES384"`)}}, ErrDuplicate},
+		{"standard name in map[string]any", Pay{Struct: map[string]any{"rvk": 1623132000}}, ErrDuplicate},
+		{"zero-value standard name in map", Pay{Alg: SEAlg(ES256), Struct: map[string]any{"rvk": 0}}, ErrDuplicate},
+		{"standard name in typed struct", Pay{Struct: &stdRvk{Rvk: 1623132000}}, ErrDuplicate},
+		{"escaped standard name in marshaler", Pay{Alg: SEAlg(ES256), Struct: escapedRvk{}}, ErrDuplicate},
 		{"nested dup in raw map", Pay{Alg: SEAlg(ES256), Struct: map[string]jsontext.Value{"x": jsontext.Value(`{"a":1,"a":2}`)}}, ErrDuplicate},
 		{"invalid UTF-8 in raw value", Pay{Alg: SEAlg(ES256), Struct: map[string]jsontext.Value{"x": jsontext.Value("\"\xff\"")}}, ErrJSON},
 		{"empty non-nil raw value", Pay{Alg: SEAlg(ES256), Struct: map[string]jsontext.Value{"x": jsontext.Value{}}}, ErrJSON},
@@ -325,12 +341,6 @@ func TestPayMarshalMutated(t *testing.T) {
 		{"replace Struct with typed struct", `{"note":"old","msg":"hi","alg":"ES256"}`,
 			`{"note":"new","msg":"hi","alg":"ES256","second":"2","first":"1"}`,
 			func(p *Pay) { p.Struct = &orderedStruct{Second: "2", First: "1", Note: "new"} }},
-		// Clearing a standard field allows supplying that name through Struct without colliding.
-		{"move standard field to Struct map", `{"alg":"ES256","a":1}`, `{"alg":"ES384","a":1}`,
-			func(p *Pay) {
-				p.Alg = ""
-				p.Struct.(map[string]jsontext.Value)["alg"] = jsontext.Value(`"ES384"`)
-			}},
 		{"clear Struct to nil", `{"a":1,"alg":"ES256"}`, `{"alg":"ES256"}`,
 			func(p *Pay) { p.Struct = nil }},
 		// A nil jsontext.Value marshals as JSON null under v1 options.
@@ -380,14 +390,34 @@ func TestPayMarshalMutated(t *testing.T) {
 		})
 	}
 
-	// Duplicate introduced on an unmarshaled Pay must still error.
-	var dup Pay
-	if err := dup.UnmarshalJSON([]byte(`{"alg":"ES256","a":1}`)); err != nil {
-		t.Fatal(err)
-	}
-	dup.Struct.(map[string]jsontext.Value)["alg"] = jsontext.Value(`"ES384"`)
-	if _, err := Marshal(&dup); !errors.Is(err, ErrDuplicate) {
-		t.Errorf("duplicate alg in Struct map: got %v, want %s", err, ErrDuplicate)
+	// A standard `pay` field name in Struct must error, whether or not the
+	// standard field is set.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Pay)
+	}{
+		{"duplicate alg in Struct map", func(p *Pay) {
+			p.Struct.(map[string]jsontext.Value)["alg"] = jsontext.Value(`"ES384"`)
+		}},
+		{"standard field moved to Struct map", func(p *Pay) {
+			p.Alg = ""
+			p.Struct.(map[string]jsontext.Value)["alg"] = jsontext.Value(`"ES384"`)
+		}},
+		{"Struct replaced with map", func(p *Pay) {
+			p.Struct = map[string]any{"rvk": 0}
+		}},
+		{"Struct replaced with typed struct", func(p *Pay) {
+			p.Struct = &stdRvk{Rvk: 1623132000}
+		}},
+	} {
+		var p Pay
+		if err := p.UnmarshalJSON([]byte(`{"alg":"ES256","a":1}`)); err != nil {
+			t.Fatal(err)
+		}
+		tc.mutate(&p)
+		if _, err := Marshal(&p); !errors.Is(err, ErrDuplicate) {
+			t.Errorf("%s: got %v, want %s", tc.name, err, ErrDuplicate)
+		}
 	}
 
 	// SignPay on an unmarshaled Pay after adding alg, tmb, and now must keep them.

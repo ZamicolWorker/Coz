@@ -211,6 +211,10 @@ type Pay struct {
 	// time checked is generics, which pollutes the outer struct as a generic
 	// (generic contagion).  The best run time check is v :=
 	// reflect.ValueOf(custom) if v.Kind() != reflect.Struct
+	//
+	// Struct accepts a struct, a map, or a marshaler that writes a JSON
+	// object. Its fields must not use the standard `pay` field names (`alg`,
+	// `now`, `tmb`, `typ`, `rvk`, `msg`, `dig`); marshaling errors otherwise.
 	Struct any `json:"-"`
 
 	// Maintain round trip order for json.Unmarshal.
@@ -349,6 +353,21 @@ func (p *Pay) marshalTo(enc *jsontext.Encoder) error {
 			if err != nil {
 				return err
 			}
+			// Custom fields must not use standard `pay` field names. Compare
+			// the unquoted raw name, unquoting only when it has an escape.
+			name := rawName[1 : len(rawName)-1]
+			if bytes.IndexByte(name, '\\') >= 0 {
+				var buf [len("tmb")]byte
+				name, err = jsontext.AppendUnquote(buf[:0], rawName)
+				if err != nil {
+					return err
+				}
+			}
+			switch string(name) {
+			case "alg", "now", "tmb", "typ", "rvk", "msg", "dig":
+				return errorf(ErrDuplicate,
+					"/%s: duplicate field", name)
+			}
 			if err := enc.WriteValue(rawName); err != nil {
 				return err
 			}
@@ -392,6 +411,15 @@ func (p *Pay) writePay(
 	m map[string]jsontext.Value,
 	extraOrder []string,
 ) error {
+	// Custom fields must not use standard `pay` field names, even when the
+	// standard field is zero and so not written.
+	if len(m) > 0 {
+		for _, name := range payStdNames {
+			if _, dup := m[name]; dup {
+				return errorf(ErrDuplicate, "/%s: duplicate field", name)
+			}
+		}
+	}
 	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
 		return err
 	}
@@ -400,9 +428,6 @@ func (p *Pay) writePay(
 		if wrote, err := p.writeStd(enc, name); err != nil {
 			return err
 		} else if wrote {
-			if _, dup := m[name]; dup {
-				return errorf(ErrDuplicate, "/%s: duplicate field", name)
-			}
 			continue
 		}
 		if v, ok := m[name]; ok {
@@ -416,12 +441,8 @@ func (p *Pay) writePay(
 		if slices.Contains(p.can, name) {
 			continue
 		}
-		if wrote, err := p.writeStd(enc, name); err != nil {
+		if _, err := p.writeStd(enc, name); err != nil {
 			return err
-		} else if wrote {
-			if _, dup := m[name]; dup {
-				return errorf(ErrDuplicate, "/%s: duplicate field", name)
-			}
 		}
 	}
 	if emittedMap < len(m) {
